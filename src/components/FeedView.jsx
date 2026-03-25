@@ -1,0 +1,695 @@
+import { useState, useRef, useCallback, useEffect, useMemo } from 'react';
+import { motion, AnimatePresence } from 'framer-motion';
+import Header from './Header';
+import ArticleCard, { ArticleSkeleton } from './ArticleCard';
+import SwipeableArticleCard from './SwipeableArticleCard';
+import FeedSidebar from './FeedSidebar';
+import SearchBar from './SearchBar';
+import DailyBriefing from './DailyBriefing';
+import ClipUrl, { ClipButton } from './ClipUrl';
+import PullToRefreshIndicator from './PullToRefreshIndicator';
+import UndoToast from './UndoToast';
+import { KevinLogoHero } from './KevinLogo';
+import { useFeeds, useArticles } from '../hooks/useDatabase';
+import { useFeedSync } from '../hooks/useFeedSync';
+import { useSearch } from '../hooks/useSearch';
+import { useSmartFeed } from '../hooks/useSmartFeed';
+import { usePullToRefresh } from '../hooks/usePullToRefresh';
+import { useKeyboardNav } from '../hooks/useKeyboardNav';
+import { useUndoAction } from '../hooks/useUndoAction';
+import { AVAILABLE_TAGS } from '../hooks/useAI';
+import { springQuick, easeApple, easeOut, triggerHaptic } from '../utils/animations';
+
+// Icons - minimal, purposeful
+const Icons = {
+  clock: (
+    <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round">
+      <circle cx="12" cy="12" r="10" />
+      <polyline points="12 6 12 12 16 14" />
+    </svg>
+  ),
+  filter: (
+    <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round">
+      <path d="M3 6h18M7 12h10M10 18h4" />
+    </svg>
+  ),
+  plus: (
+    <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round">
+      <path d="M12 5v14M5 12h14" />
+    </svg>
+  ),
+  refresh: (
+    <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round">
+      <path d="M3 12a9 9 0 0 1 9-9 9.75 9.75 0 0 1 6.74 2.74L21 8" />
+      <path d="M21 3v5h-5" />
+      <path d="M21 12a9 9 0 0 1-9 9 9.75 9.75 0 0 1-6.74-2.74L3 16" />
+      <path d="M3 21v-5h5" />
+    </svg>
+  ),
+  rss: (
+    <svg width="32" height="32" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round">
+      <path d="M4 11a9 9 0 0 1 9 9" />
+      <path d="M4 4a16 16 0 0 1 16 16" />
+      <circle cx="5" cy="19" r="1.5" fill="currentColor" stroke="none" />
+    </svg>
+  ),
+  search: (
+    <svg width="32" height="32" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round">
+      <circle cx="11" cy="11" r="8" />
+      <path d="M21 21l-4.35-4.35" />
+    </svg>
+  ),
+  // View density icons
+  viewComfortable: (
+    <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round">
+      <rect x="3" y="4" width="18" height="7" rx="1" />
+      <rect x="3" y="14" width="18" height="7" rx="1" />
+    </svg>
+  ),
+  viewCompact: (
+    <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round">
+      <path d="M3 5h18M3 10h18M3 15h18M3 20h18" />
+    </svg>
+  )
+};
+
+export default function FeedView({ onSelectArticle, onAddFeed, onLogoClick }) {
+  const [selectedFeedId, setSelectedFeedId] = useState(null);
+  const [showSidebar, setShowSidebar] = useState(false);
+  const [refreshing, setRefreshing] = useState(false);
+  const [showBriefing, setShowBriefing] = useState(false);
+  const [showClip, setShowClip] = useState(false);
+  const [selectedTag, setSelectedTag] = useState(null);
+  const [viewDensity, setViewDensity] = useState('comfortable'); // 'comfortable' | 'compact'
+
+  const { feeds, deleteFeed, refetch: refetchFeeds } = useFeeds();
+  const { articles, markRead, toggleSaved, refetch: refetchArticles } = useArticles({
+    feedId: selectedFeedId,
+    filter: 'all'
+  });
+  const { syncing, syncAllFeeds, syncFeed } = useFeedSync();
+  const { toast, showUndoToast, hideToast, handleUndo } = useUndoAction();
+
+  // Refresh handler
+  const handleRefresh = useCallback(async () => {
+    setRefreshing(true);
+    if (selectedFeedId) {
+      await syncFeed(selectedFeedId);
+    } else {
+      await syncAllFeeds();
+    }
+    setRefreshing(false);
+  }, [selectedFeedId, syncFeed, syncAllFeeds]);
+
+  // Pull-to-refresh with premium iOS feel
+  const {
+    scrollRef,
+    pullDistance,
+    isRefreshing: isPullRefreshing,
+    progress: pullProgress,
+    isReady: pullIsReady,
+  } = usePullToRefresh({
+    onRefresh: handleRefresh,
+    disabled: feeds.length === 0,
+  });
+
+  const hasSyncedRef = useRef(false);
+
+  useEffect(() => {
+    refetchFeeds();
+    refetchArticles();
+  }, [refetchFeeds, refetchArticles]);
+
+  // Auto-sync feeds once when they first load
+  useEffect(() => {
+    if (feeds.length > 0 && !syncing && !hasSyncedRef.current) {
+      hasSyncedRef.current = true;
+      syncAllFeeds();
+    }
+  }, [feeds.length, syncing, syncAllFeeds]);
+
+  const articlesWithFeedTitles = useMemo(() => articles.map(article => ({
+    ...article,
+    feedTitle: feeds.find(f => f.id === article.feedId)?.title
+  })), [articles, feeds]);
+
+  const smartFeedArticles = useSmartFeed(articlesWithFeedTitles);
+
+  // Determine which set of articles to search/filter
+  const sourceArticles = selectedTag === 'FOR_YOU'
+    ? smartFeedArticles
+    : articlesWithFeedTitles;
+
+  const { query, setQuery, clearSearch, filteredArticles, isSearching, isDebouncing } = useSearch(sourceArticles);
+
+  const finalArticles = (selectedTag && selectedTag !== 'FOR_YOU')
+    ? filteredArticles.filter(a => a.primaryTag === selectedTag)
+    : filteredArticles;
+
+  const availableTags = [...new Set(articles.map(a => a.primaryTag).filter(Boolean))];
+
+  const handleArticleClick = async (article) => {
+    await markRead(article.id);
+    onSelectArticle(article);
+  };
+
+  // Wrapped handlers with undo toast
+  const handleSaveWithUndo = useCallback(async (articleId) => {
+    const article = articles.find(a => a.id === articleId);
+    if (!article) return;
+
+    const wasSaved = article.isSaved;
+    await toggleSaved(articleId);
+
+    showUndoToast(
+      wasSaved ? 'Removed from saved' : 'Saved for later',
+      'save',
+      () => toggleSaved(articleId) // Undo by toggling again
+    );
+  }, [articles, toggleSaved, showUndoToast]);
+
+  const handleMarkReadWithUndo = useCallback(async (articleId) => {
+    const article = articles.find(a => a.id === articleId);
+    if (!article) return;
+
+    await markRead(articleId);
+
+    showUndoToast(
+      'Marked as read',
+      'read',
+      () => markRead(articleId) // Toggle back
+    );
+  }, [articles, markRead, showUndoToast]);
+
+  // Keyboard navigation for power users
+  const { selectedIndex, isActive: keyboardActive } = useKeyboardNav({
+    articles: finalArticles,
+    onOpen: handleArticleClick,
+    onSave: handleSaveWithUndo,
+    onMarkRead: handleMarkReadWithUndo,
+    enabled: feeds.length > 0 && !showSidebar && !showBriefing && !showClip
+  });
+
+  const selectedFeed = feeds.find(f => f.id === selectedFeedId);
+
+  return (
+    <motion.div
+      initial={{ opacity: 0 }}
+      animate={{ opacity: 1 }}
+      exit={{ opacity: 0 }}
+      transition={easeOut}
+      className="min-h-screen"
+      role="tabpanel"
+      id="feed-panel"
+      aria-labelledby="feed-tab"
+    >
+      <Header
+        title={selectedFeed?.title || 'Today'}
+        subtitle={feeds.length > 0 ? `${articles.length} articles` : null}
+        scrollRef={scrollRef}
+        onLogoClick={onLogoClick}
+        rightAction={
+          <div className="flex items-center gap-1">
+            <ClipButton onClick={() => {
+              triggerHaptic('light');
+              setShowClip(true);
+            }} />
+
+            {feeds.length > 0 && articles.length > 0 && (
+              <motion.button
+                onClick={() => {
+                  triggerHaptic('selection');
+                  setViewDensity(d => d === 'comfortable' ? 'compact' : 'comfortable');
+                }}
+                whileTap={{ scale: 0.9 }}
+                transition={springQuick}
+                className="p-2.5 rounded-lg transition-colors duration-150"
+                style={{
+                  color: viewDensity === 'compact' ? 'var(--color-label)' : 'var(--color-label-quaternary)',
+                }}
+                aria-label={`Switch to ${viewDensity === 'comfortable' ? 'compact' : 'comfortable'} view`}
+              >
+                {viewDensity === 'comfortable' ? Icons.viewCompact : Icons.viewComfortable}
+              </motion.button>
+            )}
+
+            {feeds.length > 0 && (
+              <motion.button
+                onClick={() => {
+                  triggerHaptic('light');
+                  setShowSidebar(true);
+                }}
+                whileTap={{ scale: 0.9 }}
+                transition={springQuick}
+                className="p-2.5 rounded-lg text-[var(--color-label-quaternary)] transition-colors"
+                aria-label="Filter feeds"
+              >
+                {Icons.filter}
+              </motion.button>
+            )}
+            <motion.button
+              onClick={() => {
+                triggerHaptic('medium');
+                onAddFeed();
+              }}
+              whileTap={{ scale: 0.9 }}
+              transition={springQuick}
+              className="p-2.5 rounded-lg text-[var(--color-label-quaternary)] transition-colors"
+              aria-label="Add feed"
+            >
+              {Icons.plus}
+            </motion.button>
+          </div>
+        }
+      />
+
+      <div
+        ref={scrollRef}
+        className="overflow-y-auto hide-scrollbar relative"
+        style={{ height: 'calc(100vh - 49px - env(safe-area-inset-bottom))' }}
+        role="main"
+        aria-label="Article feed"
+      >
+        {/* Pull-to-refresh indicator */}
+        <AnimatePresence>
+          {(pullDistance > 0 || isPullRefreshing) && (
+            <PullToRefreshIndicator
+              pullDistance={pullDistance}
+              isRefreshing={isPullRefreshing}
+              progress={pullProgress}
+              isReady={pullIsReady}
+            />
+          )}
+        </AnimatePresence>
+
+        {/* Content container - with pull transform */}
+        <motion.div
+          className="px-5 max-w-2xl mx-auto"
+          animate={{
+            y: isPullRefreshing ? 60 : pullDistance > 0 ? pullDistance : 0
+          }}
+          transition={isPullRefreshing ? { duration: 0.3 } : { duration: 0 }}
+        >
+          {/* Search and Catch up */}
+          {feeds.length > 0 && articles.length > 0 && (
+            <div className="pb-4">
+              <div className="flex items-center gap-3">
+                <div className="flex-1">
+                  <SearchBar
+                    value={query}
+                    onChange={setQuery}
+                    onClear={clearSearch}
+                    placeholder="Search articles..."
+                  />
+                </div>
+                <motion.button
+                  onClick={() => {
+                    triggerHaptic('medium');
+                    setShowBriefing(true);
+                  }}
+                  whileTap={{ scale: 0.96 }}
+                  transition={springQuick}
+                  className="relative h-[44px] px-5 flex items-center text-[13px] font-bold text-white rounded-xl uppercase"
+                  aria-label="AI Catch Up"
+                  style={{
+                    background: 'var(--color-tint)',
+                    letterSpacing: '0.04em',
+                  }}
+                >
+                  Catch up
+                </motion.button>
+              </div>
+            </div>
+          )}
+
+          {/* Tag filters - stripped-back pill bar */}
+          {availableTags.length > 0 && (
+            <div className="pb-5">
+              <div className="flex gap-2 overflow-x-auto hide-scrollbar">
+                <motion.button
+                  onClick={() => {
+                    triggerHaptic('selection');
+                    setSelectedTag(selectedTag === 'FOR_YOU' ? null : 'FOR_YOU');
+                  }}
+                  whileTap={{ scale: 0.95 }}
+                  transition={springQuick}
+                  className="flex-shrink-0 px-4 py-1.5 rounded-full text-[12px] font-bold uppercase transition-all duration-150"
+                  style={{
+                    color: selectedTag === 'FOR_YOU' ? '#000' : 'var(--color-label-tertiary)',
+                    background: selectedTag === 'FOR_YOU'
+                      ? '#FFD60A'
+                      : 'rgba(255, 255, 255, 0.06)',
+                    letterSpacing: '0.05em',
+                  }}
+                >
+                  For You
+                </motion.button>
+
+                <motion.button
+                  onClick={() => {
+                    triggerHaptic('selection');
+                    setSelectedTag(null);
+                  }}
+                  whileTap={{ scale: 0.95 }}
+                  transition={springQuick}
+                  className="flex-shrink-0 px-4 py-1.5 rounded-full text-[12px] font-bold uppercase transition-colors duration-150"
+                  style={{
+                    color: selectedTag === null ? 'var(--color-label)' : 'var(--color-label-tertiary)',
+                    background: selectedTag === null ? 'rgba(255, 255, 255, 0.12)' : 'rgba(255, 255, 255, 0.06)',
+                    letterSpacing: '0.05em',
+                  }}
+                >
+                  All
+                </motion.button>
+                {AVAILABLE_TAGS.filter(t => availableTags.includes(t.id)).map(tag => (
+                  <motion.button
+                    key={tag.id}
+                    onClick={() => {
+                      triggerHaptic('selection');
+                      setSelectedTag(selectedTag === tag.id ? null : tag.id);
+                    }}
+                    whileTap={{ scale: 0.95 }}
+                    transition={springQuick}
+                    className="flex-shrink-0 px-4 py-1.5 rounded-full text-[12px] font-bold uppercase transition-all duration-150"
+                    style={{
+                      color: selectedTag === tag.id ? 'white' : 'var(--color-label-tertiary)',
+                      background: selectedTag === tag.id ? 'var(--color-tint)' : 'rgba(255, 255, 255, 0.06)',
+                      letterSpacing: '0.05em',
+                    }}
+                  >
+                    {tag.label}
+                  </motion.button>
+                ))}
+              </div>
+            </div>
+          )}
+
+          {/* Anticipatory loading - show skeletons during sync */}
+          <AnimatePresence>
+            {(refreshing || syncing) && articles.length === 0 && (
+              <motion.div
+                initial={{ opacity: 0 }}
+                animate={{ opacity: 1 }}
+                exit={{ opacity: 0 }}
+                transition={easeOut}
+                role="status"
+                aria-label="Loading articles"
+              >
+                {[...Array(4)].map((_, i) => (
+                  <ArticleSkeleton key={i} density={viewDensity} />
+                ))}
+              </motion.div>
+            )}
+          </AnimatePresence>
+
+          {/* Inline refresh indicator when articles already exist */}
+          <AnimatePresence>
+            {(refreshing || syncing) && articles.length > 0 && (
+              <motion.div
+                initial={{ height: 0, opacity: 0 }}
+                animate={{ height: 44, opacity: 1 }}
+                exit={{ height: 0, opacity: 0 }}
+                transition={easeOut}
+                className="flex items-center justify-center"
+                role="status"
+              >
+                <div className="flex items-center gap-2.5 px-4 py-2 rounded-full"
+                  style={{
+                    background: 'rgba(10, 132, 255, 0.1)',
+                    border: '1px solid rgba(10, 132, 255, 0.2)',
+                  }}
+                >
+                  <motion.svg
+                    width="16"
+                    height="16"
+                    viewBox="0 0 24 24"
+                    fill="none"
+                    stroke="#0A84FF"
+                    strokeWidth="1.5"
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                    animate={{ rotate: 360 }}
+                    transition={{ duration: 1, repeat: Infinity, ease: 'linear' }}
+                  >
+                    <path d="M3 12a9 9 0 0 1 9-9 9.75 9.75 0 0 1 6.74 2.74L21 8" />
+                    <path d="M21 3v5h-5" />
+                    <path d="M21 12a9 9 0 0 1-9 9 9.75 9.75 0 0 1-6.74-2.74L3 16" />
+                    <path d="M3 21v-5h5" />
+                  </motion.svg>
+                  <span className="text-sm font-medium text-[#0A84FF]">
+                    Updating...
+                  </span>
+                </div>
+              </motion.div>
+            )}
+          </AnimatePresence>
+
+          {/* Empty state - Apple-style welcome with Kevin logo */}
+          {feeds.length === 0 && (
+            <motion.div
+              initial={{ opacity: 0 }}
+              animate={{ opacity: 1 }}
+              transition={{ duration: 0.4, ease: [0.25, 0.1, 0.25, 1.0] }}
+              className="flex flex-col items-center justify-center min-h-[70vh] text-center px-8"
+            >
+              {/* Kevin Logo Hero - the brand moment */}
+              <div className="mb-16">
+                <KevinLogoHero />
+              </div>
+
+              {/* CTA - bold, clear */}
+              <motion.button
+                initial={{ opacity: 0 }}
+                animate={{ opacity: 1 }}
+                transition={{ delay: 0.2, duration: 0.3, ease: [0.25, 0.1, 0.25, 1.0] }}
+                whileTap={{ scale: 0.97 }}
+                onClick={() => {
+                  triggerHaptic('medium');
+                  onAddFeed();
+                }}
+                className="h-12 px-10 text-[13px] font-bold text-white rounded-full uppercase"
+                style={{
+                  letterSpacing: '0.08em',
+                  background: 'var(--color-tint)',
+                }}
+              >
+                Get Started
+              </motion.button>
+
+              {/* Subtle hint */}
+              <motion.p
+                initial={{ opacity: 0 }}
+                animate={{ opacity: 1 }}
+                transition={{ delay: 0.3, duration: 0.3 }}
+                className="mt-6 text-[12px] text-[var(--color-label-quaternary)] uppercase font-medium"
+                style={{ letterSpacing: '0.06em' }}
+              >
+                Add your first feed to begin
+              </motion.p>
+            </motion.div>
+          )}
+
+          {/* No search results */}
+          {feeds.length > 0 && isSearching && filteredArticles.length === 0 && (
+            <motion.div
+              initial={{ opacity: 0 }}
+              animate={{ opacity: 1 }}
+              transition={easeApple}
+              className="flex flex-col items-center justify-center py-16 text-center"
+            >
+              <div
+                className="w-16 h-16 mb-5 rounded-2xl flex items-center justify-center"
+                style={{
+                  background: 'rgba(255, 255, 255, 0.04)',
+                  border: '1px solid rgba(255, 255, 255, 0.06)'
+                }}
+              >
+                <span className="text-label-tertiary">{Icons.search}</span>
+              </div>
+              <h3
+                className="text-[22px] text-label mb-2"
+                style={{
+                  fontFamily: '-apple-system, BlinkMacSystemFont, "SF Pro Display", system-ui, sans-serif',
+                  fontWeight: 600,
+                  letterSpacing: '-0.022em'
+                }}
+              >
+                No matches found
+              </h3>
+              <p
+                className="text-label-secondary text-[15px] max-w-[260px]"
+                style={{ letterSpacing: '-0.016em' }}
+              >
+                Try adjusting your search or check for typos
+              </p>
+            </motion.div>
+          )}
+
+          {/* Empty articles - show when no articles at all, or no filtered results */}
+          {feeds.length > 0 && !isSearching && finalArticles.length === 0 && (
+            <motion.div
+              initial={{ opacity: 0 }}
+              animate={{ opacity: 1 }}
+              transition={easeApple}
+              className="flex flex-col items-center justify-center py-16 text-center"
+            >
+              <div
+                className="w-16 h-16 mb-5 rounded-2xl flex items-center justify-center"
+                style={{
+                  background: 'rgba(255, 255, 255, 0.04)',
+                  border: '1px solid rgba(255, 255, 255, 0.06)'
+                }}
+              >
+                <motion.span
+                  className="text-[var(--color-tint)]"
+                  animate={{ rotate: 360 }}
+                  transition={{
+                    duration: 2,
+                    repeat: Infinity,
+                    ease: 'linear'
+                  }}
+                >
+                  {Icons.refresh}
+                </motion.span>
+              </div>
+              <p
+                className="text-[17px] text-label-secondary mb-4"
+                style={{ letterSpacing: '-0.022em' }}
+              >
+                {selectedTag === 'FOR_YOU' ? 'No recommendations yet' : 'No articles yet'}
+              </p>
+              {selectedTag === 'FOR_YOU' ? (
+                <p
+                  className="text-[15px] text-label-tertiary max-w-[260px]"
+                  style={{ letterSpacing: '-0.016em' }}
+                >
+                  Read or save some articles to get personalized recommendations
+                </p>
+              ) : (
+                <motion.button
+                  onClick={() => {
+                    triggerHaptic('light');
+                    handleRefresh();
+                  }}
+                  whileTap={{ scale: 0.98 }}
+                  transition={springQuick}
+                  className="px-6 py-2.5 text-[15px] font-medium text-[var(--color-tint)] border border-[var(--color-tint)]/30 rounded-full hover:bg-[var(--color-tint)]/10 transition-colors duration-200"
+                >
+                  Refresh feeds
+                </motion.button>
+              )}
+            </motion.div>
+          )}
+
+          {/* Screen reader announcements */}
+          <div className="sr-only" role="status" aria-live="polite" aria-atomic="true">
+            {isSearching && !isDebouncing && (
+              `${filteredArticles.length} result${filteredArticles.length !== 1 ? 's' : ''} found`
+            )}
+          </div>
+
+          {/* Articles list - subtle stagger */}
+          {feeds.length > 0 && finalArticles.length > 0 && (
+            <motion.div
+              className="pb-8"
+              initial="hidden"
+              animate="visible"
+              variants={{
+                hidden: { opacity: 0 },
+                visible: {
+                  opacity: 1,
+                  transition: {
+                    staggerChildren: 0.02,
+                    delayChildren: 0
+                  }
+                }
+              }}
+            >
+              {isSearching && (
+                <div className="mb-4">
+                  <p className="text-[13px] text-label-secondary">
+                    {finalArticles.length} result{finalArticles.length !== 1 ? 's' : ''} for "{query}"
+                  </p>
+                </div>
+              )}
+
+              <ul className="space-y-0" aria-label="Articles">
+                {finalArticles.map((article, index) => (
+                  <motion.li
+                    key={article.id}
+                    variants={{
+                      hidden: { opacity: 0 },
+                      visible: {
+                        opacity: 1,
+                        transition: easeApple
+                      }
+                    }}
+                  >
+                    <SwipeableArticleCard
+                      article={article}
+                      feedTitle={article.feedTitle}
+                      onClick={() => handleArticleClick(article)}
+                      onSave={handleSaveWithUndo}
+                      onMarkRead={handleMarkReadWithUndo}
+                      density={viewDensity}
+                      isSelected={keyboardActive && selectedIndex === index}
+                      index={index}
+                    />
+                  </motion.li>
+                ))}
+              </ul>
+            </motion.div>
+          )}
+        </motion.div>
+      </div>
+
+      {/* Feed Sidebar */}
+      <AnimatePresence>
+        {showSidebar && (
+          <FeedSidebar
+            feeds={feeds}
+            selectedFeedId={selectedFeedId}
+            onSelectFeed={(id) => {
+              setSelectedFeedId(id);
+              setShowSidebar(false);
+              clearSearch();
+            }}
+            onClose={() => setShowSidebar(false)}
+            onAddFeed={onAddFeed}
+            onDeleteFeed={async (id) => {
+              await deleteFeed(id);
+              if (selectedFeedId === id) {
+                setSelectedFeedId(null);
+              }
+            }}
+          />
+        )}
+      </AnimatePresence>
+
+      {/* Daily Briefing */}
+      <DailyBriefing
+        articles={articlesWithFeedTitles}
+        isOpen={showBriefing}
+        onClose={() => setShowBriefing(false)}
+      />
+
+      {/* Clip URL */}
+      <ClipUrl
+        isOpen={showClip}
+        onClose={() => setShowClip(false)}
+        onClipSaved={() => {
+          refetchArticles();
+        }}
+      />
+
+      {/* Undo Toast */}
+      <UndoToast
+        isVisible={toast.isVisible}
+        message={toast.message}
+        actionType={toast.actionType}
+        onUndo={handleUndo}
+        onDismiss={hideToast}
+      />
+    </motion.div>
+  );
+}
