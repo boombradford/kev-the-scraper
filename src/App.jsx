@@ -1,22 +1,24 @@
-import { useState, useEffect, useCallback, createContext, useContext } from 'react';
+import { useState, useEffect, useCallback, createContext, useContext, lazy, Suspense } from 'react';
 import { AnimatePresence, LayoutGroup } from 'framer-motion';
 import { useInitDatabase, useFeeds, useArticles } from './hooks/useDatabase';
 import { useReadingStats } from './hooks/useReadingStats';
 import { useFeedSync } from './hooks/useFeedSync';
 
-// Components
+// Components — always visible / tiny, loaded eagerly
 import BottomNav from './components/BottomNav';
 import FeedView from './components/FeedView';
 import ArticleView from './components/ArticleView';
-import SettingsView from './components/SettingsView';
-import SavedView from './components/SavedView';
-import DiscoverFeeds from './components/DiscoverFeeds';
-import AddFeedSheet from './components/AddFeedSheet';
 import LoadingScreen from './components/LoadingScreen';
 import KeyboardShortcuts from './components/KeyboardShortcuts';
-import ReadingStats from './components/ReadingStats';
-import Onboarding from './components/Onboarding';
 import MiniAudioPlayer from './components/MiniAudioPlayer';
+
+// Conditionally-rendered pages — lazy-loaded to reduce initial bundle
+const Onboarding = lazy(() => import('./components/Onboarding'));
+const DiscoverFeeds = lazy(() => import('./components/DiscoverFeeds'));
+const SettingsView = lazy(() => import('./components/SettingsView'));
+const SavedView = lazy(() => import('./components/SavedView'));
+const AddFeedSheet = lazy(() => import('./components/AddFeedSheet'));
+const ReadingStats = lazy(() => import('./components/ReadingStats'));
 import { AudioProvider } from './contexts/AudioContext';
 
 // Context for reading stats
@@ -39,52 +41,62 @@ export default function App() {
   const [showShortcuts, setShowShortcuts] = useState(false);
   const [showStats, setShowStats] = useState(false);
   const [refreshKey, setRefreshKey] = useState(0); // Used to trigger FeedView refresh
-  const [showOnboarding, setShowOnboarding] = useState(false);
-  const [onboardingChecked, setOnboardingChecked] = useState(false);
 
-  // Check if user has completed onboarding
-  useEffect(() => {
-    const hasCompleted = localStorage.getItem(ONBOARDING_KEY) === 'true';
-    // Also check if user already has feeds (returning user or skip)
-    if (!hasCompleted && feeds.length === 0) {
-      setShowOnboarding(true);
+  // Onboarding gate. Needs to be state (not derived/memoized) so we can flip
+  // it the instant the user finishes onboarding — previously this was a
+  // useMemo with [] deps and only re-evaluated `feeds.length === 0`, which
+  // caused Onboarding to unmount mid-subscribe as soon as the first feed
+  // landed and yanked the user into a half-populated feed view.
+  const [onboardingComplete, setOnboardingComplete] = useState(() => {
+    try {
+      return localStorage.getItem(ONBOARDING_KEY) === 'true';
+    } catch {
+      return false;
     }
-    setOnboardingChecked(true);
-  }, [feeds.length]);
+  });
+  const showOnboarding = !onboardingComplete && feeds.length === 0;
 
-  // Handle onboarding completion with parallel subscription
-  const handleOnboardingComplete = useCallback(async (feedsToAdd, selectedTopics, onProgress) => {
-    // Mark onboarding as complete
-    localStorage.setItem(ONBOARDING_KEY, 'true');
-
-    // Store user interests
-    if (selectedTopics.length > 0) {
-      localStorage.setItem('kevin_interests', JSON.stringify(selectedTopics));
-    }
-
-    // Subscribe to feeds in parallel batches for speed
-    const BATCH_SIZE = 5;
-    let completed = 0;
-
-    for (let i = 0; i < feedsToAdd.length; i += BATCH_SIZE) {
-      const batch = feedsToAdd.slice(i, i + BATCH_SIZE);
-      await Promise.allSettled(
-        batch.map(async (feed) => {
-          try {
-            await subscribeFeed(feed.url);
-          } catch (e) {
-            console.error('Failed to subscribe to feed:', feed.url, e);
-          }
-          completed++;
-          onProgress?.(completed, feedsToAdd.length);
-        })
-      );
+  // Finish onboarding immediately, then subscribe to feeds in the background.
+  // The user lands in the feed view in ~one frame and articles trickle in as
+  // each feed resolves — no spinner staring contest. fetchFeed now times out
+  // per-attempt (see src/utils/rss.js) so dead feeds fail fast instead of
+  // hanging the whole batch.
+  const handleOnboardingComplete = useCallback((feedsToAdd, selectedTopics) => {
+    try {
+      localStorage.setItem(ONBOARDING_KEY, 'true');
+    } catch (e) {
+      console.error('Failed to persist onboarding state:', e);
     }
 
-    // Refresh feeds list
-    refetchFeeds();
-    setRefreshKey(k => k + 1);
-    setShowOnboarding(false);
+    if (selectedTopics?.length > 0) {
+      try {
+        localStorage.setItem('kevin_interests', JSON.stringify(selectedTopics));
+      } catch (e) {
+        console.error('Failed to persist interests:', e);
+      }
+    }
+
+    // Flip the gate now — Onboarding unmounts, FeedView mounts.
+    setOnboardingComplete(true);
+
+    // Background subscribe. Not awaited; not tracked in state. Each successful
+    // subscribeFeed triggers a useFeeds refetch on its own, so FeedView will
+    // re-render as feeds arrive.
+    void (async () => {
+      const BATCH_SIZE = 5;
+      for (let i = 0; i < feedsToAdd.length; i += BATCH_SIZE) {
+        const batch = feedsToAdd.slice(i, i + BATCH_SIZE);
+        await Promise.allSettled(
+          batch.map((feed) =>
+            subscribeFeed(feed.url).catch((e) => {
+              console.error('Failed to subscribe to feed:', feed.url, e);
+            })
+          )
+        );
+      }
+      refetchFeeds();
+      setRefreshKey((k) => k + 1);
+    })();
   }, [subscribeFeed, refetchFeeds]);
 
 
@@ -144,13 +156,17 @@ export default function App() {
     setShowAddFeed(true);
   }, []);
 
-  if (!isReady || !onboardingChecked) {
+  if (!isReady) {
     return <LoadingScreen />;
   }
 
   // Show onboarding for new users
   if (showOnboarding) {
-    return <Onboarding onComplete={handleOnboardingComplete} />;
+    return (
+      <Suspense fallback={<LoadingScreen />}>
+        <Onboarding onComplete={handleOnboardingComplete} />
+      </Suspense>
+    );
   }
 
   if (error) {
@@ -177,43 +193,45 @@ export default function App() {
           <LayoutGroup>
           {/* Main Content Area */}
           <main className="pb-[calc(49px+env(safe-area-inset-bottom))]">
-            <AnimatePresence mode="wait">
-              {activeTab === 'feed' && !selectedArticle && (
-                <FeedView
-                  key={`feed-${refreshKey}`}
-                  onSelectArticle={openArticle}
-                  onAddFeed={() => setShowAddFeed(true)}
-                  onLogoClick={goHome}
-                />
-              )}
+            <Suspense fallback={null}>
+              <AnimatePresence mode="wait">
+                {activeTab === 'feed' && !selectedArticle && (
+                  <FeedView
+                    key={`feed-${refreshKey}`}
+                    onSelectArticle={openArticle}
+                    onAddFeed={() => setShowAddFeed(true)}
+                    onLogoClick={goHome}
+                  />
+                )}
 
-              {activeTab === 'saved' && !selectedArticle && (
-                <SavedView
-                  key="saved"
-                  onSelectArticle={openArticle}
-                  onLogoClick={goHome}
-                />
-              )}
+                {activeTab === 'saved' && !selectedArticle && (
+                  <SavedView
+                    key="saved"
+                    onSelectArticle={openArticle}
+                    onLogoClick={goHome}
+                  />
+                )}
 
-              {activeTab === 'settings' && !selectedArticle && (
-                <SettingsView
-                  key="settings"
-                  onLogoClick={goHome}
-                  onShowStats={() => setShowStats(true)}
-                />
-              )}
+                {activeTab === 'settings' && !selectedArticle && (
+                  <SettingsView
+                    key="settings"
+                    onLogoClick={goHome}
+                    onShowStats={() => setShowStats(true)}
+                  />
+                )}
 
-              {activeTab === 'discover' && !selectedArticle && (
-                <DiscoverFeeds
-                  key="discover"
-                  currentFeeds={feeds}
-                  readHistory={readHistory}
-                  savedArticles={savedArticles}
-                  onSubscribe={handleDiscoverSubscribe}
-                  onClose={() => setActiveTab('feed')}
-                />
-              )}
-            </AnimatePresence>
+                {activeTab === 'discover' && !selectedArticle && (
+                  <DiscoverFeeds
+                    key="discover"
+                    currentFeeds={feeds}
+                    readHistory={readHistory}
+                    savedArticles={savedArticles}
+                    onSubscribe={handleDiscoverSubscribe}
+                    onClose={() => setActiveTab('feed')}
+                  />
+                )}
+              </AnimatePresence>
+            </Suspense>
           </main>
 
           {/* Article View (overlay) */}
@@ -237,24 +255,28 @@ export default function App() {
         </LayoutGroup>
 
         {/* Add Feed Sheet */}
-        <AnimatePresence>
-          {showAddFeed && (
-            <AddFeedSheet
-              onClose={() => setShowAddFeed(false)}
-              onSuccess={() => {
-                // Refetch feeds and trigger FeedView refresh
-                refetchFeeds();
-                setRefreshKey(k => k + 1);
-              }}
-            />
-          )}
-        </AnimatePresence>
+        <Suspense fallback={null}>
+          <AnimatePresence>
+            {showAddFeed && (
+              <AddFeedSheet
+                onClose={() => setShowAddFeed(false)}
+                onSuccess={() => {
+                  // Refetch feeds and trigger FeedView refresh
+                  refetchFeeds();
+                  setRefreshKey(k => k + 1);
+                }}
+              />
+            )}
+          </AnimatePresence>
+        </Suspense>
 
         {/* Reading Stats Modal */}
-        <ReadingStats
-          isOpen={showStats}
-          onClose={() => setShowStats(false)}
-        />
+        <Suspense fallback={null}>
+          <ReadingStats
+            isOpen={showStats}
+            onClose={() => setShowStats(false)}
+          />
+        </Suspense>
 
           {/* Keyboard Shortcuts Modal */}
           <KeyboardShortcuts isOpen={showShortcuts} onClose={closeShortcuts} />
