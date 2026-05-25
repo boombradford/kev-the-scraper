@@ -6,9 +6,26 @@ const CORS_PROXIES = [
   { url: 'https://corsproxy.io/?', appendTimestamp: false },
 ];
 
+// Per-attempt timeout. Without this, a stalled CORS proxy can hang the
+// onboarding subscribe batch indefinitely (allorigins is the usual suspect).
+// 6s is generous for a healthy RSS endpoint; dead ones fail fast.
+const FETCH_TIMEOUT_MS = 6000;
+
 // Generate cache-busting timestamp
 function getCacheBuster() {
   return `_cb=${Date.now()}`;
+}
+
+// fetch() that aborts after `timeoutMs`. Always clears the timer so we don't
+// leak when the request resolves on its own.
+async function fetchWithTimeout(url, init = {}, timeoutMs = FETCH_TIMEOUT_MS) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    return await fetch(url, { ...init, signal: controller.signal });
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 // Parse RSS/Atom feed from XML
@@ -273,7 +290,7 @@ export async function fetchFeed(url, forceRefresh = false) {
 
   // Try direct fetch first (works if CORS is enabled on the feed)
   try {
-    const response = await fetch(urlWithCacheBust, {
+    const response = await fetchWithTimeout(urlWithCacheBust, {
       headers: {
         'Accept': 'application/rss+xml, application/atom+xml, application/xml, text/xml',
         'Cache-Control': forceRefresh ? 'no-cache, no-store' : 'max-age=300',
@@ -298,7 +315,7 @@ export async function fetchFeed(url, forceRefresh = false) {
         proxyUrl += (proxyUrl.includes('?') ? '&' : '?') + getCacheBuster();
       }
 
-      const response = await fetch(proxyUrl, {
+      const response = await fetchWithTimeout(proxyUrl, {
         headers: {
           'Cache-Control': 'no-cache'
         },

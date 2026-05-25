@@ -20,7 +20,7 @@ const TOPICS = [
     id: 'technology',
     label: 'Technology',
     description: 'Software, gadgets, startups',
-    color: '#0A84FF',
+    color: '#00d4aa',
     icon: (
       <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5">
         <rect x="2" y="3" width="20" height="14" rx="2" />
@@ -48,17 +48,19 @@ const TOPICS = [
       </svg>
     ),
     feeds: [
-      { url: 'https://www.anthropic.com/rss.xml', name: 'Anthropic' },
-      { url: 'https://openai.com/blog/rss/', name: 'OpenAI' },
+      // Anthropic dropped their RSS feed; OpenAI moved to /news/rss.xml.
+      // DeepMind + Hugging Face + Google AI cover the rest of the field.
+      { url: 'https://openai.com/news/rss.xml', name: 'OpenAI' },
       { url: 'https://deepmind.google/blog/rss.xml', name: 'DeepMind' },
       { url: 'https://huggingface.co/blog/feed.xml', name: 'Hugging Face' },
+      { url: 'https://blog.google/technology/ai/rss/', name: 'Google AI' },
     ]
   },
   {
     id: 'finance',
     label: 'Finance',
     description: 'Markets, business, crypto',
-    color: '#30D158',
+    color: '#00d4aa',
     icon: (
       <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5">
         <path d="M3 3v18h18" />
@@ -67,7 +69,7 @@ const TOPICS = [
     ),
     feeds: [
       { url: 'https://feeds.bloomberg.com/markets/news.rss', name: 'Bloomberg Markets' },
-      { url: 'https://www.coindesk.com/arc/outboundfeeds/rss/', name: 'CoinDesk' },
+      { url: 'https://www.coindesk.com/feed/', name: 'CoinDesk' },
       { url: 'https://seekingalpha.com/feed.xml', name: 'Seeking Alpha' },
     ]
   },
@@ -94,7 +96,7 @@ const TOPICS = [
     id: 'world',
     label: 'World News',
     description: 'Global events, international',
-    color: '#FF9F0A',
+    color: '#f59e0b',
     icon: (
       <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5">
         <circle cx="12" cy="12" r="10" />
@@ -103,9 +105,10 @@ const TOPICS = [
       </svg>
     ),
     feeds: [
+      // Reuters discontinued public RSS in 2020 — replaced with AP.
       { url: 'https://feeds.bbci.co.uk/news/world/rss.xml', name: 'BBC World' },
       { url: 'https://rss.nytimes.com/services/xml/rss/nyt/World.xml', name: 'NY Times World' },
-      { url: 'https://feeds.reuters.com/Reuters/worldNews', name: 'Reuters' },
+      { url: 'https://feeds.npr.org/1004/rss.xml', name: 'NPR World' },
       { url: 'https://www.theguardian.com/world/rss', name: 'The Guardian' },
     ]
   },
@@ -113,7 +116,7 @@ const TOPICS = [
     id: 'politics',
     label: 'Politics',
     description: 'Policy, elections, analysis',
-    color: '#FF453A',
+    color: '#ef4444',
     icon: (
       <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5">
         <path d="M12 2L2 7l10 5 10-5-10-5z" />
@@ -141,9 +144,10 @@ const TOPICS = [
       </svg>
     ),
     feeds: [
+      // Sports Illustrated RSS is 404 — replaced with CBS Sports.
       { url: 'https://theathletic.com/feeds/rss/news/', name: 'The Athletic' },
       { url: 'https://www.espn.com/espn/rss/news', name: 'ESPN' },
-      { url: 'https://www.si.com/rss/si_topstories.rss', name: 'Sports Illustrated' },
+      { url: 'https://www.cbssports.com/rss/headlines/', name: 'CBS Sports' },
     ]
   },
   {
@@ -193,9 +197,10 @@ const TOPICS = [
       </svg>
     ),
     feeds: [
+      // Medical News Today RSS is 404 — replaced with NPR Health.
       { url: 'https://www.statnews.com/feed/', name: 'STAT News' },
       { url: 'https://www.health.harvard.edu/blog/feed', name: 'Harvard Health' },
-      { url: 'https://www.medicalnewstoday.com/newsfeeds/rss', name: 'Medical News Today' },
+      { url: 'https://feeds.npr.org/1128/rss.xml', name: 'NPR Health' },
     ]
   },
 ];
@@ -221,8 +226,6 @@ export default function Onboarding({ onComplete }) {
   const [direction, setDirection] = useState(0);
   const [selectedTopics, setSelectedTopics] = useState([]);
   const [selectedFeeds, setSelectedFeeds] = useState([]);
-  const [subscribing, setSubscribing] = useState(false);
-  const [progress, setProgress] = useState({ current: 0, total: 0 });
 
   // Get recommended feeds based on selected topics
   const recommendedFeeds = TOPICS
@@ -255,8 +258,7 @@ export default function Onboarding({ onComplete }) {
     );
   };
 
-  const handleComplete = useCallback(async () => {
-    setSubscribing(true);
+  const handleComplete = useCallback(() => {
     triggerHaptic('success');
 
     // Get feeds to subscribe to
@@ -264,17 +266,10 @@ export default function Onboarding({ onComplete }) {
       ? recommendedFeeds.filter(f => selectedFeeds.includes(f.url))
       : []; // If none selected, skip adding feeds
 
-    // Set up progress tracking
-    setProgress({ current: 0, total: feedsToAdd.length });
-
-    // Progress callback for parallel subscription
-    const handleProgress = (current, total) => {
-      setProgress({ current, total });
-    };
-
-    // Complete onboarding with selected feeds and progress callback
-    await onComplete(feedsToAdd, selectedTopics, handleProgress);
-    setSubscribing(false);
+    // Fire-and-forget: App.jsx subscribes in the background and unmounts
+    // this component immediately. No spinner, no progress UI — the user
+    // lands in the feed and articles trickle in as they arrive.
+    onComplete(feedsToAdd, selectedTopics);
   }, [selectedFeeds, recommendedFeeds, selectedTopics, onComplete]);
 
   const handleSkip = useCallback(() => {
@@ -344,7 +339,7 @@ export default function Onboarding({ onComplete }) {
                 transition={{ delay: 0.2, ...easeApple }}
                 className="text-[28px] font-semibold text-label mb-4"
                 style={{
-                  fontFamily: '-apple-system, BlinkMacSystemFont, "SF Pro Display", system-ui, sans-serif',
+                  fontFamily: '"Geist", system-ui, sans-serif',
                   letterSpacing: '-0.032em'
                 }}
               >
@@ -373,10 +368,10 @@ export default function Onboarding({ onComplete }) {
                     goToStep(1);
                   }}
                   whileTap={{ scale: 0.98 }}
-                  className="relative w-full h-[52px] px-10 text-[17px] font-semibold text-white rounded-full overflow-hidden flex items-center justify-center"
+                  className="relative w-full h-[52px] px-10 text-[17px] font-semibold text-[#09090b] rounded-full overflow-hidden flex items-center justify-center"
                   style={{
                     background: 'var(--color-tint)',
-                    boxShadow: '0 2px 8px rgba(10, 132, 255, 0.3)',
+                    boxShadow: '0 2px 8px rgba(0, 212, 170, 0.3)',
                     letterSpacing: '-0.022em',
                     lineHeight: 1,
                   }}
@@ -403,7 +398,7 @@ export default function Onboarding({ onComplete }) {
                 <h1
                   className="text-[28px] font-semibold text-label mb-2"
                   style={{
-                    fontFamily: '-apple-system, BlinkMacSystemFont, "SF Pro Display", system-ui, sans-serif',
+                    fontFamily: '"Geist", system-ui, sans-serif',
                     letterSpacing: '-0.032em'
                   }}
                 >
@@ -508,7 +503,7 @@ export default function Onboarding({ onComplete }) {
                       ? 'var(--color-tint)'
                       : 'var(--color-fill-secondary)',
                     boxShadow: selectedTopics.length > 0
-                      ? '0 2px 8px rgba(10, 132, 255, 0.25)'
+                      ? '0 2px 8px rgba(0, 212, 170, 0.25)'
                       : 'none',
                     letterSpacing: '-0.022em',
                     lineHeight: 1,
@@ -540,7 +535,7 @@ export default function Onboarding({ onComplete }) {
                 <h1
                   className="text-[28px] font-semibold text-label mb-2"
                   style={{
-                    fontFamily: '-apple-system, BlinkMacSystemFont, "SF Pro Display", system-ui, sans-serif',
+                    fontFamily: '"Geist", system-ui, sans-serif',
                     letterSpacing: '-0.032em'
                   }}
                 >
@@ -622,52 +617,17 @@ export default function Onboarding({ onComplete }) {
                 <motion.button
                   onClick={handleComplete}
                   whileTap={{ scale: 0.98 }}
-                  disabled={subscribing}
-                  className="relative w-full h-[52px] text-[17px] font-semibold text-white rounded-full disabled:opacity-70 flex items-center justify-center overflow-hidden"
+                  className="relative w-full h-[52px] text-[17px] font-semibold text-[#09090b] rounded-full flex items-center justify-center overflow-hidden"
                   style={{
                     background: 'var(--color-tint)',
-                    boxShadow: '0 2px 8px rgba(10, 132, 255, 0.3)',
+                    boxShadow: '0 2px 8px rgba(0, 212, 170, 0.3)',
                     letterSpacing: '-0.022em',
                     lineHeight: 1,
                   }}
                 >
-                  {subscribing ? (
-                    <div className="flex flex-col items-center gap-2 w-full px-4">
-                      <div className="flex items-center gap-2">
-                        <motion.svg
-                          animate={{ rotate: 360 }}
-                          transition={{ duration: 1, repeat: Infinity, ease: 'linear' }}
-                          width="18"
-                          height="18"
-                          viewBox="0 0 24 24"
-                          fill="none"
-                          stroke="currentColor"
-                          strokeWidth="2"
-                        >
-                          <path d="M21 12a9 9 0 11-6.219-8.56" />
-                        </motion.svg>
-                        <span className="text-[15px]">
-                          {progress.total > 0
-                            ? `Adding feeds (${progress.current}/${progress.total})`
-                            : 'Setting up...'}
-                        </span>
-                      </div>
-                      {progress.total > 0 && (
-                        <div className="w-full h-1 bg-white/20 rounded-full overflow-hidden">
-                          <motion.div
-                            className="h-full bg-white"
-                            initial={{ width: 0 }}
-                            animate={{ width: `${(progress.current / progress.total) * 100}%` }}
-                            transition={{ duration: 0.2, ease: [0.25, 0.1, 0.25, 1] }}
-                          />
-                        </div>
-                      )}
-                    </div>
-                  ) : selectedFeeds.length > 0 ? (
-                    `Add ${selectedFeeds.length} feed${selectedFeeds.length > 1 ? 's' : ''} and start`
-                  ) : (
-                    'Skip and start empty'
-                  )}
+                  {selectedFeeds.length > 0
+                    ? `Add ${selectedFeeds.length} feed${selectedFeeds.length > 1 ? 's' : ''} and start`
+                    : 'Skip and start empty'}
                 </motion.button>
 
                 {selectedFeeds.length > 0 && (
